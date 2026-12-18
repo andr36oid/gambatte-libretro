@@ -332,7 +332,7 @@ static void doFullTilesUnrolledDmg(PPUPriv &p, int const xend, video_pixel_t *co
 				unsigned const tno = tileMapLine[(tileMapXpos - 1) & 0x1F];
 				ntileword = expand_lut[(tileDataLine + tno * 16 - (tno & tileIndexSign) * 32)[0]]
 				          + expand_lut[(tileDataLine + tno * 16 - (tno & tileIndexSign) * 32)[1]] * 2;
-			} else do {
+			} else {
 				/* DMG fast path: a precomputed expansion of
 				 * bgPalette[0..3] (slot 0 of bgPaletteExpanded)
 				 * turns the 8-dependent-load gather (gcc 13 -O3
@@ -341,20 +341,49 @@ static void doFullTilesUnrolledDmg(PPUPriv &p, int const xend, video_pixel_t *co
 				 * "no vectype for stmt: _ = bgPalette[_];" at every
 				 * call site) into two 16-byte memcpys.  The
 				 * expansion is rebuilt by LCD on every BG palette
-				 * write via refreshBgPaletteExpansion(0). */
-				{
-					unsigned const lo = ntileword & 0xFF;
-					unsigned const hi = ntileword >> 8;
-					std::memcpy(&dst[0], p.bgPaletteExpanded[0][lo], 4 * sizeof(video_pixel_t));
-					std::memcpy(&dst[4], p.bgPaletteExpanded[0][hi], 4 * sizeof(video_pixel_t));
-				}
-				dst += 8;
+				 * write via refreshBgPaletteExpansion(0).
+				 *
+				 * Two tiles per step: the tile map and tile data of
+				 * the next two tiles are read before the pixels of
+				 * the current and the next tile are written (the
+				 * frame buffer never overlaps VRAM or the tables),
+				 * so the two load chains overlap on in-order cores.
+				 * Same pixels, same tile map position and ntileword
+				 * as one tile per step. n is a nonzero multiple of 8. */
+				video_pixel_t const (*const pal)[4] = p.bgPaletteExpanded[0];
+				unsigned t = n >> 3;
 
-				unsigned const tno = tileMapLine[tileMapXpos & 0x1F];
-				tileMapXpos = (tileMapXpos & 0x1F) + 1;
-				ntileword = expand_lut[(tileDataLine + tno * 16 - (tno & tileIndexSign) * 32)[0]]
-				          + expand_lut[(tileDataLine + tno * 16 - (tno & tileIndexSign) * 32)[1]] * 2;
-			} while (dst != dstend);
+				for (; t >= 2; t -= 2) {
+					unsigned const x0 = tileMapXpos & 0x1F;
+					unsigned const x1 = (x0 + 1) & 0x1F;
+					unsigned const tno0 = tileMapLine[x0];
+					unsigned const tno1 = tileMapLine[x1];
+					tileMapXpos = x1 + 1;
+
+					unsigned char const *const td0 = tileDataLine + tno0 * 16 - (tno0 & tileIndexSign) * 32;
+					unsigned char const *const td1 = tileDataLine + tno1 * 16 - (tno1 & tileIndexSign) * 32;
+					unsigned const w0 = expand_lut[td0[0]] + expand_lut[td0[1]] * 2;
+					unsigned const w1 = expand_lut[td1[0]] + expand_lut[td1[1]] * 2;
+
+					std::memcpy(&dst[ 0], pal[ntileword & 0xFF], 4 * sizeof(video_pixel_t));
+					std::memcpy(&dst[ 4], pal[ntileword >> 8  ], 4 * sizeof(video_pixel_t));
+					std::memcpy(&dst[ 8], pal[w0 & 0xFF], 4 * sizeof(video_pixel_t));
+					std::memcpy(&dst[12], pal[w0 >> 8  ], 4 * sizeof(video_pixel_t));
+					dst += 16;
+					ntileword = w1;
+				}
+
+				if (t) {
+					std::memcpy(&dst[0], pal[ntileword & 0xFF], 4 * sizeof(video_pixel_t));
+					std::memcpy(&dst[4], pal[ntileword >> 8  ], 4 * sizeof(video_pixel_t));
+					dst += 8;
+
+					unsigned const tno = tileMapLine[tileMapXpos & 0x1F];
+					tileMapXpos = (tileMapXpos & 0x1F) + 1;
+					ntileword = expand_lut[(tileDataLine + tno * 16 - (tno & tileIndexSign) * 32)[0]]
+					          + expand_lut[(tileDataLine + tno * 16 - (tno & tileIndexSign) * 32)[1]] * 2;
+				}
+			}
 
 			p.ntileword = ntileword;
 			continue;
@@ -512,17 +541,53 @@ static void doFullTilesUnrolledCgb(PPUPriv &p, int const xend, video_pixel_t *co
 			unsigned ntileword = p.ntileword;
 			unsigned nattrib   = p.nattrib;
 			video_pixel_t *      dst    = dbufline + xpos - 8;
-			video_pixel_t *const dstend = dst + n;
 			xpos += n;
 
-			do {
-				/* CGB fast path: same precomputed expansion as the
-				 * DMG path above, but the per-tile palette is
-				 * selected by the attribute byte's low 3 bits.
-				 * Each frame typically activates only a few
-				 * palettes, so the hot working set stays well
-				 * inside L1 even though the full table is 32 KiB
-				 * (u32 build). */
+			/* CGB fast path: same precomputed expansion as the
+			 * DMG path above, but the per-tile palette is
+			 * selected by the attribute byte's low 3 bits.
+			 * Each frame typically activates only a few
+			 * palettes, so the hot working set stays well
+			 * inside L1 even though the full table is 32 KiB
+			 * (u32 build).
+			 *
+			 * Two tiles per step, as in the DMG path: the next
+			 * two tiles are fetched before the current and the
+			 * next tile are written. n is a nonzero multiple of 8. */
+			unsigned t = n >> 3;
+
+			for (; t >= 2; t -= 2) {
+				unsigned const x0 = tileMapXpos & 0x1F;
+				unsigned const x1 = (x0 + 1) & 0x1F;
+				unsigned const tno0 = tileMapLine[x0];
+				unsigned const att0 = tileMapLine[x0 + 0x2000];
+				unsigned const tno1 = tileMapLine[x1];
+				unsigned const att1 = tileMapLine[x1 + 0x2000];
+				tileMapXpos = x1 + 1;
+
+				unsigned const tdo0 = tdoffset & ~(tno0 << 5);
+				unsigned const tdo1 = tdoffset & ~(tno1 << 5);
+				unsigned char const *const td0 = vram + tno0 * 16
+				                                      + ((att0 & attr_yflip) ? tdo0 ^ 14 : tdo0)
+				                                      + (att0 << 10 & 0x2000);
+				unsigned char const *const td1 = vram + tno1 * 16
+				                                      + ((att1 & attr_yflip) ? tdo1 ^ 14 : tdo1)
+				                                      + (att1 << 10 & 0x2000);
+				unsigned short const *const explut0 = expand_lut + (att0 << 3 & 0x100);
+				unsigned short const *const explut1 = expand_lut + (att1 << 3 & 0x100);
+				unsigned const w0 = explut0[td0[0]] + explut0[td0[1]] * 2;
+				unsigned const w1 = explut1[td1[0]] + explut1[td1[1]] * 2;
+
+				std::memcpy(&dst[ 0], p.bgPaletteExpanded[nattrib & 7][ntileword & 0xFF], 4 * sizeof(video_pixel_t));
+				std::memcpy(&dst[ 4], p.bgPaletteExpanded[nattrib & 7][ntileword >> 8  ], 4 * sizeof(video_pixel_t));
+				std::memcpy(&dst[ 8], p.bgPaletteExpanded[att0 & 7][w0 & 0xFF], 4 * sizeof(video_pixel_t));
+				std::memcpy(&dst[12], p.bgPaletteExpanded[att0 & 7][w0 >> 8  ], 4 * sizeof(video_pixel_t));
+				dst += 16;
+				ntileword = w1;
+				nattrib = att1;
+			}
+
+			if (t) {
 				{
 					unsigned const lo = ntileword & 0xFF;
 					unsigned const hi = ntileword >> 8;
@@ -541,7 +606,7 @@ static void doFullTilesUnrolledCgb(PPUPriv &p, int const xend, video_pixel_t *co
 				                                     + (nattrib << 10 & 0x2000);
 				unsigned short const *const explut = expand_lut + (nattrib << 3 & 0x100);
 				ntileword = explut[td[0]] + explut[td[1]] * 2;
-			} while (dst != dstend);
+			}
 
 			p.ntileword = ntileword;
 			p.nattrib   = nattrib;
