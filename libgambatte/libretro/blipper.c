@@ -174,8 +174,18 @@ void blipper_push_delta(blipper_t *blip, blipper_long_sample_t delta, unsigned c
    target = blip->output_buffer + target_output;
    taps = blip->taps;
 
-   for (i = 0; i < taps; i++)
-      target[i] += delta * response[i];
+   /* The libretro core always uses 32 taps; a constant count lets the
+    * compiler drop the loop control. Same sums in the same order. */
+   if (taps == 32)
+   {
+      for (i = 0; i < 32; i++)
+         target[i] += delta * response[i];
+   }
+   else
+   {
+      for (i = 0; i < taps; i++)
+         target[i] += delta * response[i];
+   }
 
    blip->output_avail = target_output;
 }
@@ -261,9 +271,18 @@ static void blipper_stereo_scan(blipper_t *left, blipper_t *right,
          i += 16;
       }
 
-      for (; i < e; i++)
-         if (data[2 * i] != last_l || data[2 * i + 1] != last_r)
-            break;
+      /* Then one frame at a time, as a 32-bit word with the layout of data. */
+      {
+         uint32_t frame;
+         memcpy(&frame, &pair, sizeof(frame));
+         for (; i < e; i++)
+         {
+            uint32_t f;
+            memcpy(&f, data + 2 * i, sizeof(f));
+            if (f != frame)
+               break;
+         }
+      }
 
       skip_l += i - s;
       skip_r += i - s;
