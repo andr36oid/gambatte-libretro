@@ -75,6 +75,15 @@ public:
 	  */
 	long runFor(gambatte::video_pixel_t *videoBuf, int pitch,
 			gambatte::uint_least32_t *soundBuf, std::size_t soundBufSize, unsigned &samples);
+
+	/**
+	  * Describes the samples of the last runFor call in blocks of eight: bit (k & 63)
+	  * of the result's word k >> 6 is clear when samples 8k to 8k+7 are equal to
+	  * each other (and, for k > 0, to sample 8k-1). A set bit says nothing.
+	  *
+	  * @param blocks out: number of blocks described, from the start of soundBuf (may be 0)
+	  */
+	unsigned long long const *soundChangedBlocks(std::size_t &blocks) const;
 	
 	/** Reset to initial state.
 	  * Equivalent to reloading a ROM image, or turning a Game Boy Color off and on again.

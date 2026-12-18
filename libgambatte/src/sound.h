@@ -43,6 +43,14 @@ public:
    std::size_t fillBuffer();
 	void setBuffer(uint_least32_t *buf, std::size_t size) { buffer_ = buf; bufferSize_ = size; bufferPos_ = 0; }
 
+	/* Written by fillBuffer(): bit (k & 63) of changedBlocks()[k >> 6] is clear
+	 * when the deltas of samples 8k to 8k+7 were all zero, so that those eight
+	 * samples are equal to each other and, for k > 0, to sample 8k-1. A set bit
+	 * says nothing. Describes the first changedBlockCount() blocks, which is 0
+	 * when the buffer was too long to describe. */
+	unsigned long long const *changedBlocks() const { return changedBlocks_; }
+	std::size_t changedBlockCount() const { return changedBlockCount_; }
+
 	bool isEnabled() const { return enabled_; }
 	void setEnabled(bool value) { enabled_ = value; }
 
@@ -86,6 +94,9 @@ private:
 	unsigned long soVol_;
 	uint_least32_t rsum_;
 	bool enabled_;
+	enum { changed_block_words = 16 };
+	unsigned long long changedBlocks_[changed_block_words];
+	std::size_t changedBlockCount_;
 
 	void accumulateChannels(unsigned long cycles);
 };

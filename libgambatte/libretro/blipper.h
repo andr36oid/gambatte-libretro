@@ -44,6 +44,7 @@
 extern "C" {
 #endif
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct blipper blipper_t;
@@ -115,6 +116,18 @@ void blipper_push_delta(blipper_t *blip, blipper_long_sample_t delta, unsigned c
  */
 void blipper_push_samples(blipper_t *blip, const blipper_sample_t *delta,
       unsigned samples, unsigned stride);
+
+/* Interleaved stereo version of blipper_push_samples(): pushes data[2 * i]
+ * to left and data[2 * i + 1] to right, identical to two separate calls. */
+void blipper_push_samples_stereo(blipper_t *left, blipper_t *right,
+      const blipper_sample_t *data, unsigned frames);
+
+/* Same as blipper_push_samples_stereo(), given that for each clear bit k
+ * (bit k & 63 of changed[k >> 6], k < blocks) frames 8k to 8k+7 are equal to
+ * each other and, for k > 0, to frame 8k-1. */
+void blipper_push_samples_stereo_blocks(blipper_t *left, blipper_t *right,
+      const blipper_sample_t *data, unsigned frames,
+      const unsigned long long *changed, size_t blocks);
 
 /* Returns the number of samples available for reading using
  * blipper_read().

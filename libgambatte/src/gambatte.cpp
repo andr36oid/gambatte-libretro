@@ -52,6 +52,10 @@ long GB::runFor(gambatte::video_pixel_t *const videoBuf, const int pitch,
 	
 	return cyclesSinceBlit < 0 ? cyclesSinceBlit : static_cast<long>(samples) - (cyclesSinceBlit >> 1);
 }
+
+unsigned long long const *GB::soundChangedBlocks(std::size_t &blocks) const {
+	return p_->cpu.mem_.soundChangedBlocks(blocks);
+}
    
 void GB::Priv::full_init(bool const clearSram) {
    SaveState state;

@@ -45,6 +45,13 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+
+#if defined(__GNUC__) && defined(__aarch64__)
+#define BLIPPER_IN_GPR(x) __asm__("" : "+r"(x))
+#else
+#define BLIPPER_IN_GPR(x) ((void)0)
+#endif
 
 struct blipper
 {
@@ -196,6 +203,197 @@ void blipper_push_samples(blipper_t *blip, const blipper_sample_t *data,
    blip->phase += clocks_skip;
    blip->output_avail = (blip->phase + blip->phases - 1) >> blip->phases_log2;
    blip->last_sample = last;
+}
+
+/* Same result as blipper_push_samples(left, data + 0, frames, 2) followed by
+ * blipper_push_samples(right, data + 1, frames, 2), in a single pass.
+ * The two resamplers share no state, so each one receives exactly the same
+ * sequence of blipper_push_delta() calls and the same final phase as with two
+ * separate passes. Unchanged stereo frames are skipped sixteen at a time by
+ * comparing 64-bit words (two frames each) with the last frame seen.
+ * blipper_stereo_scan() does frames s to e - 1, continuing from *run. */
+struct blipper_stereo_run
+{
+   unsigned skip_l;
+   unsigned skip_r;
+   blipper_sample_t last_l;
+   blipper_sample_t last_r;
+};
+
+static void blipper_stereo_scan(blipper_t *left, blipper_t *right,
+      const blipper_sample_t *data, unsigned s, unsigned e,
+      struct blipper_stereo_run *run)
+{
+   unsigned skip_l = run->skip_l;
+   unsigned skip_r = run->skip_r;
+   blipper_sample_t last_l = run->last_l;
+   blipper_sample_t last_r = run->last_r;
+
+   while (s < e)
+   {
+      unsigned i = s;
+      blipper_sample_t l, r;
+      uint64_t pair;
+
+      /* Two frames in a 64-bit word with the same layout as in data. */
+      {
+         blipper_sample_t lr[4] = { last_l, last_r, last_l, last_r };
+         memcpy(&pair, lr, sizeof(pair));
+      }
+
+      while (i + 16 <= e)
+      {
+         uint64_t w[8], diff;
+         unsigned k;
+         memcpy(w, data + 2 * i, sizeof(w));
+         /* Keep the words in integer registers. Left to itself the compiler
+          * vectorizes this test, and the vector-to-integer transfer it then
+          * needs for the branch costs more than the scalar test on in-order
+          * cores such as the Cortex-A35. */
+         for (k = 0; k < 8; k++)
+            BLIPPER_IN_GPR(w[k]);
+         diff = (w[0] ^ pair) | (w[1] ^ pair) | (w[2] ^ pair) | (w[3] ^ pair) |
+                (w[4] ^ pair) | (w[5] ^ pair) | (w[6] ^ pair) | (w[7] ^ pair);
+         /* One branch on the whole test rather than eight short ones. */
+         BLIPPER_IN_GPR(diff);
+         if (diff != 0)
+            break;
+         i += 16;
+      }
+
+      for (; i < e; i++)
+         if (data[2 * i] != last_l || data[2 * i + 1] != last_r)
+            break;
+
+      skip_l += i - s;
+      skip_r += i - s;
+      if (i == e)
+         break;
+
+      l = data[2 * i + 0];
+      r = data[2 * i + 1];
+
+      if (l != last_l)
+      {
+         blipper_push_delta(left, (blipper_long_sample_t)l - (blipper_long_sample_t)last_l, skip_l + 1);
+         skip_l = 0;
+         last_l = l;
+      }
+      else
+         skip_l++;
+
+      if (r != last_r)
+      {
+         blipper_push_delta(right, (blipper_long_sample_t)r - (blipper_long_sample_t)last_r, skip_r + 1);
+         skip_r = 0;
+         last_r = r;
+      }
+      else
+         skip_r++;
+
+      s = i + 1;
+   }
+
+   run->skip_l = skip_l;
+   run->skip_r = skip_r;
+   run->last_l = last_l;
+   run->last_r = last_r;
+}
+
+static void blipper_stereo_finish(blipper_t *left, blipper_t *right,
+      const struct blipper_stereo_run *run)
+{
+   left->phase += run->skip_l;
+   left->output_avail = (left->phase + left->phases - 1) >> left->phases_log2;
+   left->last_sample = run->last_l;
+
+   right->phase += run->skip_r;
+   right->output_avail = (right->phase + right->phases - 1) >> right->phases_log2;
+   right->last_sample = run->last_r;
+}
+
+void blipper_push_samples_stereo(blipper_t *left, blipper_t *right,
+      const blipper_sample_t *data, unsigned frames)
+{
+   struct blipper_stereo_run run;
+   run.skip_l = 0;
+   run.skip_r = 0;
+   run.last_l = left->last_sample;
+   run.last_r = right->last_sample;
+   blipper_stereo_scan(left, right, data, 0, frames, &run);
+   blipper_stereo_finish(left, right, &run);
+}
+
+/* Same result as blipper_push_samples_stereo(), using a description of the
+ * data in blocks of eight frames: when bit (k & 63) of changed[k >> 6] is
+ * clear for k < blocks, frames 8k to 8k+7 are equal to each other and, for
+ * k > 0, to frame 8k-1. A run of such blocks is therefore one value, and only
+ * its first frame needs a look. Runs of set bits and the frames after the
+ * described blocks are scanned as usual. */
+static unsigned blipper_count_clear(unsigned long long w, unsigned avail)
+{
+   unsigned n = 0;
+   if (w == 0)
+      return avail;
+#if defined(__GNUC__)
+   n = (unsigned)__builtin_ctzll(w);
+#else
+   while (!(w & 1))
+   {
+      w >>= 1;
+      n++;
+   }
+#endif
+   return n < avail ? n : avail;
+}
+
+void blipper_push_samples_stereo_blocks(blipper_t *left, blipper_t *right,
+      const blipper_sample_t *data, unsigned frames,
+      const unsigned long long *changed, size_t blocks)
+{
+   unsigned k = 0;
+   struct blipper_stereo_run run;
+   run.skip_l = 0;
+   run.skip_r = 0;
+   run.last_l = left->last_sample;
+   run.last_r = right->last_sample;
+
+   if (blocks > frames / 8)
+      blocks = frames / 8;
+
+   while (k < blocks)
+   {
+      unsigned long long w = changed[k >> 6] >> (k & 63);
+      unsigned avail = 64 - (k & 63);
+      unsigned n;
+
+      if (avail > blocks - k)
+         avail = (unsigned)(blocks - k);
+
+      n = blipper_count_clear(w, avail);
+      if (n)
+      {
+         /* Frames 8k to 8(k + n) - 1 all equal frame 8k. */
+         if (data[16 * k] != run.last_l || data[16 * k + 1] != run.last_r)
+            blipper_stereo_scan(left, right, data, 8 * k, 8 * k + 1, &run);
+         else
+         {
+            run.skip_l++;
+            run.skip_r++;
+         }
+         run.skip_l += 8 * n - 1;
+         run.skip_r += 8 * n - 1;
+         k += n;
+         continue;
+      }
+
+      n = blipper_count_clear(~w, avail);
+      blipper_stereo_scan(left, right, data, 8 * k, 8 * (k + n), &run);
+      k += n;
+   }
+
+   blipper_stereo_scan(left, right, data, 8 * k, frames, &run);
+   blipper_stereo_finish(left, right, &run);
 }
 
 unsigned blipper_read_avail(blipper_t *blip)

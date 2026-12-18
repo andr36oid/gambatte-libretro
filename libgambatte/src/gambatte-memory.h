@@ -142,6 +142,10 @@ public:
 	void setEndtime(unsigned long cc, unsigned long inc);
 	void setSoundBuffer(uint_least32_t *buf, std::size_t size) { psg_.setBuffer(buf, size); }
 	std::size_t fillSoundBuffer(unsigned long cc);
+	unsigned long long const *soundChangedBlocks(std::size_t &count) const {
+		count = psg_.changedBlockCount();
+		return psg_.changedBlocks();
+	}
 
 	void setVideoBuffer(video_pixel_t *videoBuf, std::ptrdiff_t pitch) {
 		lcd_.setVideoBuffer(videoBuf, pitch);

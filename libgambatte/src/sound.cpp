@@ -51,6 +51,7 @@ namespace gambatte
       ,  soVol_(0)
       ,  rsum_(0x8000) // initialize to 0x8000 to prevent borrows from high word, xor away later
       ,  enabled_(false)
+      ,  changedBlockCount_(0)
    {
    }
 
@@ -130,6 +131,12 @@ namespace gambatte
       uint_least32_t sum = rsum_;
       uint_least32_t *b = buffer_;
       unsigned n = bufferPos_;
+      unsigned long long *const changed = changedBlocks_;
+      bool const describe = (n >> 3) <= changed_block_words * 64u;
+
+      changedBlockCount_ = describe ? n >> 3 : 0;
+      if (describe)
+         std::memset(changed, 0, (((n >> 3) + 63) >> 6) * sizeof *changed);
 
       if (unsigned n2 = n >> 3)
       {
@@ -137,6 +144,27 @@ namespace gambatte
 
          do
          {
+            /* Most deltas are zero. Then all eight outputs are the running
+             * sum. The test reads the eight 32-bit deltas as four 64-bit words. */
+            unsigned long long w[4];
+            std::memcpy(w, b, sizeof w);
+            if (sizeof(uint_least32_t) * 8 == sizeof w && (w[0] | w[1] | w[2] | w[3]) == 0)
+            {
+               uint_least32_t const v[2] = { sum ^ 0x8000, sum ^ 0x8000 };
+               std::memcpy(b + 0, v, sizeof v);
+               std::memcpy(b + 2, v, sizeof v);
+               std::memcpy(b + 4, v, sizeof v);
+               std::memcpy(b + 6, v, sizeof v);
+               b += 8;
+               continue;
+            }
+
+            if (describe)
+            {
+               std::size_t const k = (b - buffer_) >> 3;
+               changed[k >> 6] |= 1ULL << (k & 63);
+            }
+
             sum += b[0];
             b[0] = sum ^ 0x8000;
             sum += b[1];

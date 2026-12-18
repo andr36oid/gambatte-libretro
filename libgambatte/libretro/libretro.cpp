@@ -305,8 +305,15 @@ static void blipper_renderaudio(const int16_t *samples, unsigned frames)
    if (!frames)
       return;
 
-   blipper_push_samples(resampler_l, samples + 0, frames, 2);
-   blipper_push_samples(resampler_r, samples + 1, frames, 2);
+#ifdef DUAL_MODE
+   /* sound_buf may hold the second Game Boy's samples here */
+   blipper_push_samples_stereo(resampler_l, resampler_r, samples, frames);
+#else
+   /* samples is the buffer the last gb.runFor() call filled */
+   std::size_t blocks;
+   unsigned long long const *changed = gb.soundChangedBlocks(blocks);
+   blipper_push_samples_stereo_blocks(resampler_l, resampler_r, samples, frames, changed, blocks);
+#endif
 }
 
 static void audio_resampler_deinit(void)
