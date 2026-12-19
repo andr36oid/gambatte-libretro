@@ -57,8 +57,12 @@ unsigned long long const *GB::soundChangedBlocks(std::size_t &blocks) const {
 	return p_->cpu.mem_.soundChangedBlocks(blocks);
 }
    
+/* Clear mapper fields that a particular cartridge may not write and
+ * provide defaults for fields absent from older states. */
+static SaveState zeroedState;
+
 void GB::Priv::full_init(bool const clearSram) {
-   SaveState state;
+   SaveState state(zeroedState);
    
    cpu.setStatePtrs(state);
    setInitState(state, cpu.isCgb(), gbaCgbMode, clearSram);
@@ -147,7 +151,7 @@ void GB::setDmgPaletteColor(unsigned palNum, unsigned colorNum, unsigned rgb32) 
 }
 
 bool GB::loadState(const void *data, size_t size) {
-   SaveState state;
+   SaveState state(zeroedState);
    p_->cpu.setStatePtrs(state);
 
    if (StateSaver::loadState(state, data, size)) {
@@ -159,14 +163,14 @@ bool GB::loadState(const void *data, size_t size) {
 }
 
 void GB::saveState(void *data) {
-   SaveState state;
+   SaveState state(zeroedState);
    p_->cpu.setStatePtrs(state);
    p_->cpu.saveState(state);
    StateSaver::saveState(state, data);
 }
 
 size_t GB::stateSize() const {
-   SaveState state;
+   SaveState state(zeroedState);
    p_->cpu.setStatePtrs(state);
    p_->cpu.saveState(state);
    return StateSaver::stateSize(state);
